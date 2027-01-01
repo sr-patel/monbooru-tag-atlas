@@ -5,14 +5,17 @@
 
   // Tags-to-show presets are proportional: each takes scopePct of the tags the
   // atlas can map (never more than the 650 ceiling), raised to a floor so small
-  // libraries stay readable. The server resolves the share against the library.
+  // libraries stay readable. The floor is itself capped at floorCap of the pool
+  // (and a share preset always leaves room for a broader one) so the sizes keep
+  // scaling with the tag count even on small libraries. The server resolves the
+  // share against the library with the same rules.
   var MAP_MAX_NODES = 650;
   var DETAIL_PRESETS = [
-    { label: 'Core', scopePct: 0.05, floor: 10, minTagCount: 12, description: 'The main recurring themes — up to the top {n} of {m} tags.', fallback: 'The main recurring themes — a small share of the most-used tags.' },
-    { label: 'Balanced', scopePct: 0.12, floor: 20, minTagCount: 6, description: 'A clear map with useful depth — up to the top {n} of {m} tags.', fallback: 'A clear map with useful depth.' },
-    { label: 'Detailed', scopePct: 0.25, floor: 30, minTagCount: 4, description: 'Deeper groups and niches — up to the top {n} of {m} tags.', fallback: 'Deeper groups and niches.' },
-    { label: 'Broad', scopePct: 0.5, floor: 40, minTagCount: 2, description: 'Wide coverage of the library — up to the top {n} of {m} tags.', fallback: 'Wide coverage of the library.' },
-    { label: 'Everything', scopePct: 1, floor: 0, minTagCount: 1, description: 'Every tag the atlas can map — all {m} of them.', fallback: 'Every tag the atlas can map.' }
+    { label: 'Core', scopePct: 0.05, floor: 10, floorCap: 0.25, minTagCount: 12, description: 'The main recurring themes — up to the top {n} of {m} tags.', fallback: 'The main recurring themes — a small share of the most-used tags.' },
+    { label: 'Balanced', scopePct: 0.12, floor: 20, floorCap: 0.5, minTagCount: 6, description: 'A clear map with useful depth — up to the top {n} of {m} tags.', fallback: 'A clear map with useful depth.' },
+    { label: 'Detailed', scopePct: 0.25, floor: 30, floorCap: 0.65, minTagCount: 4, description: 'Deeper groups and niches — up to the top {n} of {m} tags.', fallback: 'Deeper groups and niches.' },
+    { label: 'Broad', scopePct: 0.5, floor: 40, floorCap: 0.85, minTagCount: 2, description: 'Wide coverage of the library — up to the top {n} of {m} tags.', fallback: 'Wide coverage of the library.' },
+    { label: 'Everything', scopePct: 1, floor: 0, floorCap: 0, minTagCount: 1, description: 'Every tag the atlas can map — all {m} of them.', fallback: 'Every tag the atlas can map.' }
   ];
 
   var CONNECTION_PROFILES = {
@@ -593,6 +596,7 @@
       maxNodes: MAP_MAX_NODES,
       scopePct: preset.scopePct,
       scopeMin: preset.floor,
+      scopeMinPct: preset.floorCap,
       megaTagPct: 0.35,
       pmiThreshold: 0.5,
       minScore: profile.minScore,
@@ -789,13 +793,18 @@
   }
 
   // How many tags a preset asks for on the current library: scopePct of the
-  // mappable pool, raised to its floor and capped by the atlas ceiling.
+  // mappable pool, raised to its floor (capped at floorCap of the pool) and
+  // capped by the atlas ceiling. Mirrors the server's BuildTagNetworkGraph.
   function presetTarget(preset) {
     var mappable = state.stats ? Number(state.stats.mappableTags) || 0 : 0;
     if (mappable < 1) return 0;
+    var floor = preset.floor || 0;
+    if (preset.floorCap > 0) floor = Math.min(floor, Math.ceil(mappable * preset.floorCap));
     var target = Math.ceil(mappable * preset.scopePct);
-    target = Math.max(target, preset.floor || 0);
-    target = Math.min(Math.min(target, MAP_MAX_NODES), mappable);
+    target = Math.max(target, floor);
+    target = Math.min(target, MAP_MAX_NODES);
+    if (preset.scopePct < 1) target = Math.min(target, mappable - 1);
+    target = Math.max(1, Math.min(target, MAP_MAX_NODES));
     return target;
   }
 
@@ -836,9 +845,11 @@
     els.toggleLabels.checked = state.showLabels;
     els.toggleBridges.checked = state.showInterLinks;
     if (els.categoryHint) {
-      els.categoryHint.textContent = state.categories.length
-        ? 'Only tags in the ticked categories appear on the atlas.'
-        : 'No categories ticked, so the atlas stays empty.';
+      var noCategories = state.categories.length === 0;
+      els.categoryHint.hidden = !noCategories;
+      els.categoryHint.textContent = noCategories
+        ? 'No categories ticked, so the atlas stays empty.'
+        : '';
     }
     syncCategoryChecks();
     updateResetState();

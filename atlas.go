@@ -102,8 +102,11 @@ type TagNetworkOptions struct {
 	// ScopePct, when above zero, scales the node cap with the library: the cap
 	// becomes ScopePct of the mappable tags, raised to ScopeMin and limited by
 	// MaxNodes. Zero keeps Kiwi's fixed MaxNodes behaviour.
-	ScopePct     float64
-	ScopeMin     int
+	ScopePct float64
+	ScopeMin int
+	// ScopeMinPct, when above zero, caps ScopeMin at that share of the mappable
+	// tags so a floor never takes a small library's whole pool.
+	ScopeMinPct  float64
 	MegaTagPct   float64
 	PMIThreshold float64
 	MinScore     float64
@@ -121,6 +124,7 @@ type TagNetworkOptionsPatch struct {
 	MaxNodes     *int
 	ScopePct     *float64
 	ScopeMin     *int
+	ScopeMinPct  *float64
 	MegaTagPct   *float64
 	PMIThreshold *float64
 	MinScore     *float64
@@ -825,12 +829,21 @@ func BuildTagNetworkGraph(snapshot *TagNetworkSnapshot, options TagNetworkOption
 
 	// A proportional scope turns the cap into a share of the mappable tags so
 	// the presets grow and shrink with the library; MaxNodes stays the ceiling
-	// and ScopeMin keeps small libraries readable.
+	// and ScopeMin keeps small libraries readable. ScopeMinPct caps that floor
+	// at a share of the pool so it cannot swallow a small library whole, and a
+	// share below 1 leaves at least one tag for the broader presets.
 	maxNodes := options.MaxNodes
 	if options.ScopePct > 0 {
+		floor := options.ScopeMin
+		if options.ScopeMinPct > 0 {
+			floor = min(floor, int(math.Ceil(float64(mappableTags)*options.ScopeMinPct)))
+		}
 		target := int(math.Ceil(float64(mappableTags) * options.ScopePct))
-		target = max(target, options.ScopeMin)
+		target = max(target, floor)
 		target = min(target, options.MaxNodes)
+		if options.ScopePct < 1 {
+			target = min(target, mappableTags-1)
+		}
 		target = min(max(target, 1), maxAtlasNodes)
 		maxNodes = target
 	}
@@ -959,6 +972,9 @@ func ResolveOptions(patch TagNetworkOptionsPatch) TagNetworkOptions {
 	if patch.ScopeMin != nil {
 		options.ScopeMin = min(max(*patch.ScopeMin, 0), maxAtlasNodes)
 	}
+	if patch.ScopeMinPct != nil {
+		options.ScopeMinPct = clampFloat(*patch.ScopeMinPct, 0, 1)
+	}
 	if patch.MegaTagPct != nil {
 		options.MegaTagPct = clampFloat(*patch.MegaTagPct, 0, 1)
 	}
@@ -980,9 +996,9 @@ func ResolveOptions(patch TagNetworkOptionsPatch) TagNetworkOptions {
 }
 
 func graphCacheKey(options TagNetworkOptions) string {
-	return fmt.Sprintf("%d:%d:%d:%d:%g:%d:%g:%g:%g:%d:%s",
+	return fmt.Sprintf("%d:%d:%d:%d:%g:%d:%g:%g:%g:%g:%d:%s",
 		graphVersion, options.MinTagCount, options.MinWeight, options.MaxNodes,
-		options.ScopePct, options.ScopeMin,
+		options.ScopePct, options.ScopeMin, options.ScopeMinPct,
 		options.MegaTagPct, options.PMIThreshold, options.MinScore, options.MaxDegree,
 		strings.Join(options.Categories, ","))
 }

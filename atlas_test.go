@@ -205,6 +205,66 @@ func TestProportionalScopeScalesWithLibrary(t *testing.T) {
 	}
 }
 
+func TestScopeFloorIsCappedByShareOfPool(t *testing.T) {
+	base := TagNetworkOptionsPatch{
+		MinTagCount: intPtr(0), MinScore: floatPtr(0), PMIThreshold: floatPtr(-10),
+		MegaTagPct: floatPtr(1), MaxNodes: intPtr(maxAtlasNodes),
+	}
+	// The numbers the page sends for its presets on a 40-tag pool: the floors
+	// are capped so every size stays a distinct share of the pool.
+	presets := []struct {
+		name        string
+		pct         float64
+		floor       int
+		floorCap    float64
+		wantOnForty int
+	}{
+		{"Core", 0.05, 10, 0.25, 10},
+		{"Balanced", 0.12, 20, 0.5, 20},
+		{"Detailed", 0.25, 30, 0.65, 26},
+		{"Broad", 0.5, 40, 0.85, 34},
+		{"Everything", 1, 0, 0, 40},
+	}
+	for _, preset := range presets {
+		patch := base
+		patch.ScopePct = floatPtr(preset.pct)
+		patch.ScopeMin = intPtr(preset.floor)
+		patch.ScopeMinPct = floatPtr(preset.floorCap)
+		graph := BuildTagNetworkGraph(scopeSnapshot(40), ResolveOptions(patch))
+		if graph.Stats.Tags != preset.wantOnForty {
+			t.Errorf("%s on 40 tags: got %d nodes, want %d", preset.name, graph.Stats.Tags, preset.wantOnForty)
+		}
+	}
+	// On a small pool the floor shrinks with the pool instead of taking it all.
+	tiny := base
+	tiny.ScopePct = floatPtr(0.05)
+	tiny.ScopeMin = intPtr(10)
+	tiny.ScopeMinPct = floatPtr(0.25)
+	if graph := BuildTagNetworkGraph(scopeSnapshot(20), ResolveOptions(tiny)); graph.Stats.Tags != 5 {
+		t.Errorf("Core floor on 20 tags: got %d nodes, want 5", graph.Stats.Tags)
+	}
+	// Once the share passes the floor the presets grow with the library again.
+	large := base
+	large.ScopePct = floatPtr(0.5)
+	large.ScopeMin = intPtr(40)
+	large.ScopeMinPct = floatPtr(0.85)
+	if graph := BuildTagNetworkGraph(scopeSnapshot(500), ResolveOptions(large)); graph.Stats.Tags != 250 {
+		t.Errorf("Broad on 500 tags: got %d nodes, want 250", graph.Stats.Tags)
+	}
+	// A share preset never takes the whole pool, even on a tiny library.
+	swallow := base
+	swallow.ScopePct = floatPtr(0.5)
+	swallow.ScopeMin = intPtr(40)
+	swallow.ScopeMinPct = floatPtr(0.85)
+	if graph := BuildTagNetworkGraph(scopeSnapshot(4), ResolveOptions(swallow)); graph.Stats.Tags != 3 {
+		t.Errorf("Broad on 4 tags: got %d nodes, want 3", graph.Stats.Tags)
+	}
+	clamped := ResolveOptions(TagNetworkOptionsPatch{ScopeMinPct: floatPtr(3)})
+	if clamped.ScopeMinPct != 1 {
+		t.Errorf("scopeMinPct not clamped: %g", clamped.ScopeMinPct)
+	}
+}
+
 func TestTagSearchTerm(t *testing.T) {
 	cases := []struct {
 		category, name, want string
@@ -238,6 +298,11 @@ func TestGraphCacheKeyDistinguishesPresets(t *testing.T) {
 	withArtist := ResolveOptions(TagNetworkOptionsPatch{Categories: &categories})
 	if graphCacheKey(withArtist) == graphCacheKey(base) {
 		t.Fatal("different category filters must not share a cache key")
+	}
+	capped := ResolveOptions(TagNetworkOptionsPatch{ScopePct: floatPtr(0.5), ScopeMin: intPtr(40), ScopeMinPct: floatPtr(0.85)})
+	uncapped := ResolveOptions(TagNetworkOptionsPatch{ScopePct: floatPtr(0.5), ScopeMin: intPtr(40)})
+	if graphCacheKey(capped) == graphCacheKey(uncapped) {
+		t.Fatal("a capped scope floor must not share a cache key with an uncapped one")
 	}
 }
 

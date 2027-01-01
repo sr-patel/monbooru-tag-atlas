@@ -159,6 +159,9 @@ func parseGraphOptions(values url.Values) (TagNetworkOptions, error) {
 	if patch.ScopeMin, err = intParam(values, "scopeMin"); err != nil {
 		return TagNetworkOptions{}, err
 	}
+	if patch.ScopeMinPct, err = floatParam(values, "scopeMinPct"); err != nil {
+		return TagNetworkOptions{}, err
+	}
 	if patch.MegaTagPct, err = floatParam(values, "megaTagPct"); err != nil {
 		return TagNetworkOptions{}, err
 	}
