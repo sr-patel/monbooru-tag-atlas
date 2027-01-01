@@ -291,33 +291,168 @@
 
   // ---------- host page chrome ----------
 
-  // Monbooru wraps a plugin page in a strip ("tag-atlas · open in a tab") and
-  // shows plugin nav entries in the plugin colour. While the atlas sits in the
-  // host page (same origin), hide that strip and let this nav entry use the
-  // ordinary nav colours so the chrome around the atlas matches its own look.
-  function tidyHostChrome() {
+  // Monbooru wraps a plugin page in a strip ("tag-atlas · open in a tab"), shows
+  // plugin nav entries in the plugin colour, and leaves the page sidebar empty.
+  // While the atlas sits in the host page (same origin), hide that strip, let
+  // this nav entry use the ordinary nav colours, and fill the sidebar with the
+  // atlas tags so clicking one focuses that node in the graph.
+  var hostChrome = { doc: null, root: null, list: null, count: null, empty: null, signature: '' };
+
+  function hostParentDocument() {
     var hostWindow = null;
     try {
       if (window.parent && window.parent !== window && window.parent.location.origin === window.location.origin) hostWindow = window.parent;
     } catch (_) { hostWindow = null; }
-    if (!hostWindow) return;
-    var doc = null;
-    try { doc = hostWindow.document; } catch (_) { return; }
-    if (!doc || !doc.head) return;
+    if (!hostWindow) return null;
+    try { return hostWindow.document && hostWindow.document.head ? hostWindow.document : null; } catch (_) { return null; }
+  }
+
+  function tidyHostChrome() {
+    var doc = hostParentDocument();
+    if (!doc) return;
     var match = /^\/plugins\/([^/]+)\/([^/]+)\//.exec(window.location.pathname);
     if (!match) return;
+    hostChrome.doc = doc;
     var styleId = 'atlas-host-chrome';
-    if (doc.getElementById(styleId)) return;
-    var navHref = '/p/' + match[1] + '/' + match[2] + '/';
-    var link = '#nav a.nav-plugin[href="' + navHref + '"]';
-    var style = doc.createElement('style');
-    style.id = styleId;
-    style.textContent =
-      '.plugin-page-strip{display:none !important;}' +
-      link + '{color:var(--fg-dim);}' +
-      link + ':hover,' + link + '.active{color:var(--fg);}' +
-      link + '.active{border-bottom-color:var(--accent);}';
-    doc.head.appendChild(style);
+    if (!doc.getElementById(styleId)) {
+      var navHref = '/p/' + match[1] + '/' + match[2] + '/';
+      var link = '#nav a.nav-plugin[href="' + navHref + '"]';
+      var style = doc.createElement('style');
+      style.id = styleId;
+      style.textContent =
+        '.plugin-page-strip{display:none !important;}' +
+        link + '{color:var(--fg-dim) !important;}' +
+        link + ':hover,' + link + '.active{color:var(--fg) !important;}' +
+        link + '.active{border-bottom-color:var(--accent) !important;}' +
+        '.atlas-host-sidebar{padding:0 0 8px;}' +
+        '.atlas-sidebar-header{display:flex;align-items:baseline;gap:6px;padding:3px 6px 4px 8px;}' +
+        '.atlas-sidebar-title{flex:1;font-size:11px;color:var(--fg-dim);text-transform:uppercase;letter-spacing:1px;}' +
+        '.atlas-sidebar-count{font-size:11px;color:var(--fg-dim);white-space:nowrap;}' +
+        '.atlas-sidebar-empty{padding:2px 6px 2px 8px;font-size:12px;color:var(--fg-dim);}' +
+        '.atlas-sidebar-empty[hidden]{display:none;}' +
+        '.atlas-sidebar-list{display:flex;flex-direction:column;}' +
+        '.atlas-sidebar-item{display:flex;align-items:center;gap:6px;width:100%;padding:2px 6px 2px 8px;border:0;background:none;color:var(--fg);font:inherit;font-size:12px;line-height:1.5;text-align:left;white-space:nowrap;overflow:hidden;cursor:pointer;}' +
+        '.atlas-sidebar-item:hover{background:var(--bg-input);}' +
+        '.atlas-sidebar-item:focus-visible{outline:1px solid var(--link);outline-offset:-1px;}' +
+        '.atlas-sidebar-item.active{background:color-mix(in srgb, var(--accent) 26%, transparent);}' +
+        '.atlas-sidebar-dot{flex:none;width:8px;height:8px;border-radius:50%;}' +
+        '.atlas-sidebar-name{flex:1;overflow:hidden;text-overflow:ellipsis;}' +
+        '.atlas-sidebar-item .atlas-sidebar-count{flex:none;min-width:4ch;text-align:right;font-size:11px;color:var(--fg-dim);}';
+      doc.head.appendChild(style);
+    }
+    ensureHostSidebar();
+  }
+
+  function ensureHostSidebar() {
+    var doc = hostChrome.doc;
+    if (!doc) return null;
+    var inner = doc.getElementById('sidebar-inner');
+    if (!inner) return null;
+    var root = doc.getElementById('atlas-host-sidebar');
+    if (root && root.parentNode === inner) {
+      hostChrome.root = root;
+      hostChrome.list = root.querySelector('.atlas-sidebar-list');
+      hostChrome.count = root.querySelector('.atlas-sidebar-header .atlas-sidebar-count');
+      hostChrome.empty = root.querySelector('.atlas-sidebar-empty');
+      return root;
+    }
+    if (root) root.parentNode.removeChild(root);
+    root = doc.createElement('div');
+    root.id = 'atlas-host-sidebar';
+    root.className = 'atlas-host-sidebar';
+    var header = doc.createElement('div');
+    header.className = 'atlas-sidebar-header';
+    var title = doc.createElement('span');
+    title.className = 'atlas-sidebar-title';
+    title.textContent = 'Tag Atlas';
+    var count = doc.createElement('span');
+    count.className = 'atlas-sidebar-count';
+    header.appendChild(title);
+    header.appendChild(count);
+    var empty = doc.createElement('div');
+    empty.className = 'atlas-sidebar-empty';
+    empty.textContent = 'Loading tags…';
+    var list = doc.createElement('div');
+    list.className = 'atlas-sidebar-list';
+    list.setAttribute('role', 'list');
+    root.appendChild(header);
+    root.appendChild(empty);
+    root.appendChild(list);
+    inner.appendChild(root);
+    hostChrome.root = root;
+    hostChrome.list = list;
+    hostChrome.count = count;
+    hostChrome.empty = empty;
+    hostChrome.signature = '';
+    return root;
+  }
+
+  function renderHostSidebar() {
+    var root = ensureHostSidebar();
+    if (!root) return;
+    var doc = hostChrome.doc;
+    var nodes = state.graphData && Array.isArray(state.graphData.nodes) ? state.graphData.nodes.slice() : [];
+    nodes.sort(function (a, b) {
+      var diff = (Number(b.count) || 0) - (Number(a.count) || 0);
+      return diff !== 0 ? diff : String(a.id).localeCompare(String(b.id));
+    });
+    var signature = nodes.map(function (n) { return n.id + ':' + n.count + ':' + n.color; }).join('|');
+    if (signature !== hostChrome.signature) {
+      hostChrome.signature = signature;
+      while (hostChrome.list.firstChild) hostChrome.list.removeChild(hostChrome.list.firstChild);
+      for (var i = 0; i < nodes.length; i++) {
+        (function (node) {
+          var name = String(node.id);
+          var item = doc.createElement('button');
+          item.type = 'button';
+          item.className = 'atlas-sidebar-item';
+          item.setAttribute('role', 'listitem');
+          item.setAttribute('data-atlas-tag', name);
+          item.setAttribute('aria-label', '#' + name + ', ' + node.count + ' items');
+          var dot = doc.createElement('span');
+          dot.className = 'atlas-sidebar-dot';
+          dot.style.background = node.color || 'var(--fg-dim)';
+          var label = doc.createElement('span');
+          label.className = 'atlas-sidebar-name';
+          label.textContent = '#' + name;
+          var num = doc.createElement('span');
+          num.className = 'atlas-sidebar-count';
+          num.textContent = String(node.count);
+          item.appendChild(dot);
+          item.appendChild(label);
+          item.appendChild(num);
+          item.addEventListener('click', function () { selectTag(name); });
+          hostChrome.list.appendChild(item);
+        })(nodes[i]);
+      }
+      hostChrome.empty.hidden = nodes.length > 0;
+      if (!nodes.length) {
+        hostChrome.empty.textContent = state.fetching ? 'Loading tags…' : (state.error ? 'Tags unavailable.' : 'No tags in this view.');
+      }
+      hostChrome.count.textContent = nodes.length + (nodes.length === 1 ? ' tag' : ' tags');
+    }
+    updateHostSidebarSelection(false);
+  }
+
+  function updateHostSidebarSelection(reveal) {
+    var root = hostChrome.root;
+    if (!root || !root.isConnected) return;
+    var selected = state.selection && state.selection.kind === 'tag' ? state.selection.tag : null;
+    var items = root.querySelectorAll('.atlas-sidebar-item');
+    var activeItem = null;
+    for (var i = 0; i < items.length; i++) {
+      var on = selected !== null && items[i].getAttribute('data-atlas-tag') === selected;
+      items[i].classList.toggle('active', on);
+      if (on) {
+        items[i].setAttribute('aria-current', 'true');
+        activeItem = items[i];
+      } else {
+        items[i].removeAttribute('aria-current');
+      }
+    }
+    if (reveal && activeItem && root.offsetParent !== null) {
+      try { activeItem.scrollIntoView({ block: 'nearest' }); } catch (_) {}
+    }
   }
 
   // ---------- graph data ----------
@@ -373,6 +508,7 @@
         }
         updateLayers();
         updateToolbar();
+        renderHostSidebar();
       })
       .catch(function (err) {
         if (seq !== state.requestSeq) return;
@@ -382,6 +518,7 @@
         state.error = 'The tag atlas could not be loaded. Check that Monbooru is running, then try again.';
         updateLayers();
         updateToolbar();
+        renderHostSidebar();
       });
   }
 
@@ -413,6 +550,7 @@
       refreshNeighbors();
     }
     if (state.searchQuery.trim()) renderSearchResults();
+    renderHostSidebar();
   }
 
   // ---------- graph instance ----------
@@ -607,10 +745,12 @@
       // Re-selecting what is already open (for example the active neighbour chip)
       // should not restart the drawer's image pages.
       state.selection = next;
+      updateHostSidebarSelection(true);
       return;
     }
     state.selection = next;
     if (graph) graph.setSelection(next);
+    updateHostSidebarSelection(true);
     renderPanel();
   }
 
