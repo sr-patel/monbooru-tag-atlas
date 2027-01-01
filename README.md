@@ -36,4 +36,4 @@ An interactive map of how tags co-occur across a Monbooru gallery. Each tag is a
 
 ## Attribution and license
 
-GPL-3.0 — see `LICENSE`. The graph model, scoring, layout and interface follow Kiwi Photo Library v1.4.0's Tag Atlas (also GPL-3.0).
+GPL-3.0 — see `LICENSE`. The graph model, scoring, layout and interface follow Kiwi Photo Library v1.4.0's Tag Atlas (also GPL-3.0). The screenshot images come from the sample gallery of the [Monbooru demo](https://github.com/monbooru/demo) and were downloaded from Danbooru; they are the work of their respective artists, who retain all rights, appear only to demonstrate the plugin, and are not covered by this license.
