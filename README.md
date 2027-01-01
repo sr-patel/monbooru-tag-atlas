@@ -22,7 +22,7 @@ An interactive map of how tags co-occur across a Monbooru gallery. Each tag is a
 
 ![Searching for a tag](artifacts/readme/search.png)
 
-**Filters** — pick how much of the library to map (Core, Balanced, Detailed, Broad or Everything, sized as a share of your library), how many links each tag keeps, and the minimum images two tags need in common. Toggle tag labels and cross-group bridges, or press reset to return to the defaults. The hint under each set of buttons explains the current choice.
+**Filters** - choose which tag categories are mapped: copyright, character and general by default, with every other category Monbooru defines (artist, rating and so on) one tick away, each showing how many tags it holds. Pick how much of the library to map (Core, Balanced, Detailed, Broad or Everything, sized as a share of your library), how many links each tag keeps, and the minimum images two tags need in common. Toggle tag labels and cross-group bridges, or press reset to return to the defaults. The hint under each set of buttons explains the current choice, and your choices are remembered in this browser.
 
 ![Filters panel](artifacts/readme/filters.png)
 

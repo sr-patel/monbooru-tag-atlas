@@ -23,16 +23,22 @@ const (
 	defaultPMIThreshold  = 0.5
 	defaultMinScore      = 0.12
 	defaultMaxDegree     = 6
-	communityCount       = 12
-	communityResolution  = 1.08
-	hullPointCount       = 28
-	clusterAttemptLimit  = 2000
-	memberBaseRadius     = 72
-	memberBaseDistance   = 38
-	memberDistanceGrowth = 42
-	memberHullPadding    = 46
-	clusterPlacementStep = 72
-	clusterOverlapMargin = 96
+	// Monbooru's default category filter: only these categories' tags are drawn
+	// unless the page asks for others. Kept sorted for stable cache keys.
+	defaultCategoryGeneral   = "general"
+	defaultCategoryCopyright = "copyright"
+	defaultCategoryCharacter = "character"
+	defaultUnknownCategory   = defaultCategoryGeneral
+	communityCount           = 12
+	communityResolution      = 1.08
+	hullPointCount           = 28
+	clusterAttemptLimit      = 2000
+	memberBaseRadius         = 72
+	memberBaseDistance       = 38
+	memberDistanceGrowth     = 42
+	memberHullPadding        = 46
+	clusterPlacementStep     = 72
+	clusterOverlapMargin     = 96
 )
 
 var goldenAngle = math.Pi * (3 - math.Sqrt(5))
@@ -52,6 +58,21 @@ var communityColors = [communityCount]string{
 	"#f43f5e",
 }
 
+// defaultCategories is the set of Monbooru tag categories shown by default.
+var defaultCategories = []string{
+	defaultCategoryCharacter,
+	defaultCategoryCopyright,
+	defaultCategoryGeneral,
+}
+
+// TagCategory is one Monbooru tag category offered by the page's category
+// filter. Tags counts the library tags in that category, whatever is filtered.
+type TagCategory struct {
+	Name  string `json:"name"`
+	Color string `json:"color"`
+	Tags  int    `json:"tags"`
+}
+
 // TagCoOccurrence is one raw co-occurrence pair from the library snapshot.
 type TagCoOccurrence struct {
 	Source string `json:"source"`
@@ -65,6 +86,8 @@ type TagNetworkSnapshot struct {
 	TotalPhotos int
 	RawEdges    []TagCoOccurrence
 	Categories  map[string]string
+	// CategoryOptions lists the gallery's tag categories for the filter UI.
+	CategoryOptions []TagCategory
 	// ScanTags are the most-used tag names whose co-occurrences were collected
 	// (at most maxAtlasNodes). Proportional scopes are measured against the
 	// non-mega part of this pool so the pool never exceeds what can be mapped.
@@ -85,6 +108,9 @@ type TagNetworkOptions struct {
 	PMIThreshold float64
 	MinScore     float64
 	MaxDegree    int
+	// Categories restricts the graph to tags in these tag categories. An empty
+	// (non-nil) slice hides every tag; nil means the built-in defaults.
+	Categories []string
 }
 
 // TagNetworkOptionsPatch has zero values meaning "use the default", except for
@@ -99,6 +125,9 @@ type TagNetworkOptionsPatch struct {
 	PMIThreshold *float64
 	MinScore     *float64
 	MaxDegree    *int
+	// Categories is nil when the request did not name categories (defaults
+	// apply) and a pointer to a possibly empty list when it did.
+	Categories *[]string
 }
 
 // ScoredEdge is a scored and (after topKSparsify) kept co-occurrence link.
@@ -164,14 +193,15 @@ type TagNetworkStats struct {
 // TagNetworkGraph is the payload the page draws. Categories is an addition for
 // Monbooru: it lets the page turn a graph tag into the right search term.
 type TagNetworkGraph struct {
-	Version     int                 `json:"version"`
-	GeneratedAt string              `json:"generatedAt"`
-	Nodes       []TagNetworkNode    `json:"nodes"`
-	Links       []ScoredEdge        `json:"links"`
-	InterLinks  []ScoredEdge        `json:"interLinks"`
-	Clusters    []TagNetworkCluster `json:"clusters"`
-	Stats       TagNetworkStats     `json:"stats"`
-	Categories  map[string]string   `json:"categories"`
+	Version         int                 `json:"version"`
+	GeneratedAt     string              `json:"generatedAt"`
+	Nodes           []TagNetworkNode    `json:"nodes"`
+	Links           []ScoredEdge        `json:"links"`
+	InterLinks      []ScoredEdge        `json:"interLinks"`
+	Clusters        []TagNetworkCluster `json:"clusters"`
+	Stats           TagNetworkStats     `json:"stats"`
+	Categories      map[string]string   `json:"categories"`
+	CategoryOptions []TagCategory       `json:"categoryOptions"`
 }
 
 // compareText mirrors Kiwi's localeCompare(..., {sensitivity: 'base'}) for the
@@ -696,7 +726,54 @@ func layoutGraph(nodes []TagNetworkNode) []TagNetworkCluster {
 	return clusters
 }
 
-func emptyGraph(prunedMegaTags, libraryTags, mappableTags int, buildMs int64) TagNetworkGraph {
+// categoryName normalises a snapshot's tag category; a tag whose category is
+// missing counts as Monbooru's default category.
+func categoryName(category string) string {
+	name := strings.ToLower(strings.TrimSpace(category))
+	if name == "" {
+		return defaultUnknownCategory
+	}
+	return name
+}
+
+// normalizeCategories trims, lower-cases, dedupes and sorts a category list.
+func normalizeCategories(categories []string) []string {
+	seen := make(map[string]bool, len(categories))
+	out := make([]string, 0, len(categories))
+	for _, raw := range categories {
+		name := strings.ToLower(strings.TrimSpace(raw))
+		if name == "" || seen[name] {
+			continue
+		}
+		seen[name] = true
+		out = append(out, name)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// categorySet turns resolved categories into a lookup set. A nil list keeps the
+// built-in defaults so options built without ResolveOptions still show tags.
+func categorySet(categories []string) map[string]bool {
+	list := categories
+	if list == nil {
+		list = defaultCategories
+	}
+	set := make(map[string]bool, len(list))
+	for _, name := range list {
+		set[name] = true
+	}
+	return set
+}
+
+func categoryOptionsList(options []TagCategory) []TagCategory {
+	if options == nil {
+		return []TagCategory{}
+	}
+	return options
+}
+
+func emptyGraph(prunedMegaTags, libraryTags, mappableTags int, buildMs int64, categoryOptions []TagCategory) TagNetworkGraph {
 	return TagNetworkGraph{
 		Version:     graphVersion,
 		GeneratedAt: time.Now().UTC().Format("2006-01-02T15:04:05.000Z"),
@@ -710,25 +787,26 @@ func emptyGraph(prunedMegaTags, libraryTags, mappableTags int, buildMs int64) Ta
 			MappableTags:   mappableTags,
 			BuildMs:        buildMs,
 		},
-		Categories: map[string]string{},
+		Categories:      map[string]string{},
+		CategoryOptions: categoryOptionsList(categoryOptions),
 	}
 }
 
 // countMappableTags counts the tags a graph can actually draw: the non-mega
 // part of the scanned candidate pool (or the whole library for snapshots made
-// without a scan pool).
-func countMappableTags(snapshot *TagNetworkSnapshot, megaTags map[string]bool) int {
+// without a scan pool), restricted to the selected tag categories.
+func countMappableTags(snapshot *TagNetworkSnapshot, megaTags map[string]bool, allowed map[string]bool) int {
 	count := 0
 	if len(snapshot.ScanTags) > 0 {
 		for _, tag := range snapshot.ScanTags {
-			if !megaTags[tag] {
+			if !megaTags[tag] && allowed[categoryName(snapshot.Categories[tag])] {
 				count++
 			}
 		}
 		return count
 	}
 	for tag := range snapshot.TagCounts {
-		if !megaTags[tag] {
+		if !megaTags[tag] && allowed[categoryName(snapshot.Categories[tag])] {
 			count++
 		}
 	}
@@ -740,9 +818,10 @@ func BuildTagNetworkGraph(snapshot *TagNetworkSnapshot, options TagNetworkOption
 	startedAt := time.Now()
 	tagCounts := snapshot.TagCounts
 	totalPhotos := snapshot.TotalPhotos
+	allowed := categorySet(options.Categories)
 	megaTags := PruneMegaTags(tagCounts, totalPhotos, options.MegaTagPct)
 	libraryTags := len(tagCounts)
-	mappableTags := countMappableTags(snapshot, megaTags)
+	mappableTags := countMappableTags(snapshot, megaTags, allowed)
 
 	// A proportional scope turns the cap into a share of the mappable tags so
 	// the presets grow and shrink with the library; MaxNodes stays the ceiling
@@ -762,7 +841,7 @@ func BuildTagNetworkGraph(snapshot *TagNetworkSnapshot, options TagNetworkOption
 	}
 	qualifying := make([]countedTag, 0, len(tagCounts))
 	for tag, count := range tagCounts {
-		if count >= options.MinTagCount && !megaTags[tag] {
+		if count >= options.MinTagCount && !megaTags[tag] && allowed[categoryName(snapshot.Categories[tag])] {
 			qualifying = append(qualifying, countedTag{tag, count})
 		}
 	}
@@ -776,7 +855,7 @@ func BuildTagNetworkGraph(snapshot *TagNetworkSnapshot, options TagNetworkOption
 		qualifying = qualifying[:max(maxNodes, 0)]
 	}
 	if len(qualifying) == 0 {
-		return emptyGraph(len(megaTags), libraryTags, mappableTags, time.Since(startedAt).Milliseconds())
+		return emptyGraph(len(megaTags), libraryTags, mappableTags, time.Since(startedAt).Milliseconds(), snapshot.CategoryOptions)
 	}
 
 	cappedTags := make(map[string]bool, len(qualifying))
@@ -849,7 +928,8 @@ func BuildTagNetworkGraph(snapshot *TagNetworkSnapshot, options TagNetworkOption
 			MappableTags:   mappableTags,
 			BuildMs:        time.Since(startedAt).Milliseconds(),
 		},
-		Categories: categories,
+		Categories:      categories,
+		CategoryOptions: categoryOptionsList(snapshot.CategoryOptions),
 	}
 }
 
@@ -891,14 +971,20 @@ func ResolveOptions(patch TagNetworkOptionsPatch) TagNetworkOptions {
 	if patch.MaxDegree != nil {
 		options.MaxDegree = min(max(*patch.MaxDegree, 1), 50)
 	}
+	if patch.Categories == nil {
+		options.Categories = append([]string(nil), defaultCategories...)
+	} else {
+		options.Categories = normalizeCategories(*patch.Categories)
+	}
 	return options
 }
 
 func graphCacheKey(options TagNetworkOptions) string {
-	return fmt.Sprintf("%d:%d:%d:%d:%g:%d:%g:%g:%g:%d",
+	return fmt.Sprintf("%d:%d:%d:%d:%g:%d:%g:%g:%g:%d:%s",
 		graphVersion, options.MinTagCount, options.MinWeight, options.MaxNodes,
 		options.ScopePct, options.ScopeMin,
-		options.MegaTagPct, options.PMIThreshold, options.MinScore, options.MaxDegree)
+		options.MegaTagPct, options.PMIThreshold, options.MinScore, options.MaxDegree,
+		strings.Join(options.Categories, ","))
 }
 
 // snapshotFor applies a minWeight to the shared snapshot, mirroring Kiwi's
@@ -915,10 +1001,11 @@ func (snapshot *TagNetworkSnapshot) snapshotFor(minWeight int) *TagNetworkSnapsh
 		}
 	}
 	return &TagNetworkSnapshot{
-		TagCounts:   snapshot.TagCounts,
-		TotalPhotos: snapshot.TotalPhotos,
-		RawEdges:    edges,
-		Categories:  snapshot.Categories,
-		ScanTags:    snapshot.ScanTags,
+		TagCounts:       snapshot.TagCounts,
+		TotalPhotos:     snapshot.TotalPhotos,
+		RawEdges:        edges,
+		Categories:      snapshot.Categories,
+		CategoryOptions: snapshot.CategoryOptions,
+		ScanTags:        snapshot.ScanTags,
 	}
 }

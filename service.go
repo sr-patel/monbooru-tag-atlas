@@ -193,6 +193,65 @@ func (s *atlasService) getGraph(ctx context.Context, gallery string, options Tag
 	}
 }
 
+// hostCategory is one entry of Monbooru's GET /api/v1/categories answer.
+type hostCategory struct {
+	Name     string `json:"name"`
+	Color    string `json:"color"`
+	Position int    `json:"position"`
+}
+
+// fallbackCategories mirrors Monbooru's built-in tag categories and colours,
+// used when the host cannot be asked for its list.
+var fallbackCategories = []hostCategory{
+	{Name: "rating", Color: "#996666", Position: 0},
+	{Name: "year", Color: "#4a8fa8", Position: 1},
+	{Name: "meta", Color: "#ffaa00", Position: 2},
+	{Name: "medium", Color: "#7d4fbf", Position: 3},
+	{Name: "person", Color: "#b85c9e", Position: 4},
+	{Name: "artist", Color: "#cc0000", Position: 5},
+	{Name: "copyright", Color: "#aa00aa", Position: 6},
+	{Name: "character", Color: "#00aa00", Position: 7},
+	{Name: "species", Color: "#ed5d1f", Position: 8},
+	{Name: "general", Color: "#3d90e3", Position: 9},
+}
+
+// categoryOptions reads the gallery's tag categories from Monbooru and counts
+// how many library tags each one holds. If the host cannot be asked, the
+// built-in categories are listed instead.
+func (s *atlasService) categoryOptions(ctx context.Context, gallery string, counts map[string]int, categories map[string]string) []TagCategory {
+	listed := make([]hostCategory, 0, len(fallbackCategories))
+	if err := s.plugin.Call(ctx, "GET", "/categories"+monplug.In(gallery), nil, &listed); err != nil || len(listed) == 0 {
+		listed = fallbackCategories
+	}
+	tagsPerCategory := make(map[string]int)
+	for tag := range counts {
+		tagsPerCategory[categoryName(categories[tag])]++
+	}
+	sort.SliceStable(listed, func(i, j int) bool { return listed[i].Position < listed[j].Position })
+	options := make([]TagCategory, 0, len(listed))
+	seen := make(map[string]bool, len(listed))
+	for _, category := range listed {
+		name := categoryName(category.Name)
+		if seen[name] {
+			continue
+		}
+		seen[name] = true
+		options = append(options, TagCategory{Name: name, Color: category.Color, Tags: tagsPerCategory[name]})
+	}
+	// Categories used by tags but missing from the host list still get a switch.
+	extra := make([]string, 0, 2)
+	for name := range tagsPerCategory {
+		if !seen[name] {
+			extra = append(extra, name)
+		}
+	}
+	sort.Strings(extra)
+	for _, name := range extra {
+		options = append(options, TagCategory{Name: name, Tags: tagsPerCategory[name]})
+	}
+	return options
+}
+
 // scan walks every image twice: first for tag counts and categories, then for
 // co-occurrence weights among the most-used tags.
 func (s *atlasService) scan(ctx context.Context, gallery string) (*TagNetworkSnapshot, error) {
@@ -217,10 +276,11 @@ func (s *atlasService) scan(ctx context.Context, gallery string) (*TagNetworkSna
 	}
 
 	snapshot := &TagNetworkSnapshot{
-		TagCounts:   counts,
-		TotalPhotos: totalPhotos,
-		RawEdges:    []TagCoOccurrence{},
-		Categories:  categories,
+		TagCounts:       counts,
+		TotalPhotos:     totalPhotos,
+		RawEdges:        []TagCoOccurrence{},
+		Categories:      categories,
+		CategoryOptions: s.categoryOptions(ctx, gallery, counts, categories),
 	}
 	if totalPhotos == 0 || len(counts) == 0 {
 		return snapshot, nil

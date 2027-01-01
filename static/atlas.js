@@ -22,6 +22,22 @@
   };
 
   var SETTINGS_KEY = 'monbooru-tag-atlas:settings';
+  // Shown unless the user ticks other tag categories in the Filters panel.
+  var DEFAULT_CATEGORIES = ['character', 'copyright', 'general'];
+  // Monbooru's built-in tag categories and colours; the server's real list
+  // replaces them as soon as the graph loads.
+  var FALLBACK_CATEGORIES = [
+    { name: 'rating', color: '#996666' },
+    { name: 'year', color: '#4a8fa8' },
+    { name: 'meta', color: '#ffaa00' },
+    { name: 'medium', color: '#7d4fbf' },
+    { name: 'person', color: '#b85c9e' },
+    { name: 'artist', color: '#cc0000' },
+    { name: 'copyright', color: '#aa00aa' },
+    { name: 'character', color: '#00aa00' },
+    { name: 'species', color: '#ed5d1f' },
+    { name: 'general', color: '#3d90e3' }
+  ];
   var AUTO_REFRESH_MS = 5 * 60 * 1000;
   var GRAPH_MIN_WEIGHT = 2;
   var DEFAULT_ACCENT = '#9d2235';
@@ -50,7 +66,9 @@
     showInterLinks: true,
     showLabels: true,
     panelSize: 'compact',
+    categories: DEFAULT_CATEGORIES.slice(),
     // transient UI
+    categorySignature: '',
     minWeight: 2,
     appliedMinWeight: 2,
     physicsRunning: true,
@@ -163,7 +181,7 @@
     if (params) {
       Object.keys(params).forEach(function (key) {
         var value = params[key];
-        if (value === undefined || value === null || value === '') return;
+        if (value === undefined || value === null) return;
         url.searchParams.set(key, String(value));
       });
     }
@@ -189,6 +207,7 @@
       if (typeof saved.showInterLinks === 'boolean') state.showInterLinks = saved.showInterLinks;
       if (typeof saved.showLabels === 'boolean') state.showLabels = saved.showLabels;
       if (saved.panelSize === 'compact' || saved.panelSize === 'expanded') state.panelSize = saved.panelSize;
+      if (Array.isArray(saved.categories)) state.categories = normalizeCategoryList(saved.categories);
     } catch (_) { /* private mode or bad JSON: keep defaults */ }
   }
 
@@ -200,8 +219,116 @@
         showInterLinks: state.showInterLinks,
         showLabels: state.showLabels,
         panelSize: state.panelSize,
+        categories: state.categories.slice(),
       }));
     } catch (_) { /* ignore */ }
+  }
+
+  // ---------- tag category filter ----------
+
+  function normalizeCategoryList(list) {
+    var seen = {};
+    var out = [];
+    (list || []).forEach(function (item) {
+      var name = String(item === undefined || item === null ? '' : item).trim().toLowerCase();
+      if (!name || seen[name]) return;
+      seen[name] = true;
+      out.push(name);
+    });
+    out.sort();
+    return out;
+  }
+
+  function sameCategoryList(a, b) {
+    if (!a || !b || a.length !== b.length) return false;
+    for (var i = 0; i < a.length; i += 1) {
+      if (a[i] !== b[i]) return false;
+    }
+    return true;
+  }
+
+  function isDefaultCategories() {
+    return sameCategoryList(state.categories, DEFAULT_CATEGORIES);
+  }
+
+  function categoryOptionsView() {
+    var server = state.graphData && Array.isArray(state.graphData.categoryOptions) ? state.graphData.categoryOptions : [];
+    var counted = server.length > 0;
+    var raw = counted ? server : FALLBACK_CATEGORIES;
+    var seen = {};
+    var options = [];
+    raw.forEach(function (option) {
+      if (!option || typeof option !== 'object') return;
+      var name = String(option.name || '').trim().toLowerCase();
+      if (!name || seen[name]) return;
+      seen[name] = true;
+      options.push({
+        name: name,
+        color: typeof option.color === 'string' ? option.color : '',
+        tags: Math.max(0, Math.round(Number(option.tags) || 0))
+      });
+    });
+    // A saved category the host no longer lists still filters the graph, so
+    // keep a row for it until the user clears it.
+    var extra = [];
+    state.categories.forEach(function (name) {
+      if (!seen[name]) extra.push(name);
+    });
+    extra.sort();
+    extra.forEach(function (name) {
+      options.push({ name: name, color: '', tags: 0 });
+    });
+    return { options: options, counted: counted };
+  }
+
+  function syncCategoryChecks() {
+    if (!els.categoryOptions) return;
+    var selected = {};
+    state.categories.forEach(function (name) { selected[name] = true; });
+    var inputs = els.categoryOptions.querySelectorAll('input[name="tag-category"]');
+    for (var i = 0; i < inputs.length; i += 1) {
+      inputs[i].checked = Boolean(selected[inputs[i].value]);
+    }
+  }
+
+  function renderCategoryOptions() {
+    if (!els.categoryOptions) return;
+    var view = categoryOptionsView();
+    var signature = (view.counted ? '1' : '0') + '|' + view.options.map(function (option) {
+      return option.name + ':' + option.color + ':' + (view.counted ? option.tags : '');
+    }).join(',');
+    if (signature !== state.categorySignature) {
+      state.categorySignature = signature;
+      els.categoryOptions.textContent = '';
+      view.options.forEach(function (option) {
+        var label = el('label', 'category-option');
+        var input = document.createElement('input');
+        input.type = 'checkbox';
+        input.name = 'tag-category';
+        input.value = option.name;
+        input.addEventListener('change', function () {
+          onCategoryToggle(option.name, input.checked);
+        });
+        label.appendChild(input);
+        var dot = el('span', 'category-dot');
+        if (option.color) dot.style.backgroundColor = option.color;
+        label.appendChild(dot);
+        label.appendChild(el('span', 'category-name', option.name));
+        if (view.counted) label.appendChild(el('span', 'category-tags', String(option.tags)));
+        els.categoryOptions.appendChild(label);
+      });
+    }
+    syncCategoryChecks();
+  }
+
+  function onCategoryToggle(name, checked) {
+    var next = state.categories.filter(function (item) { return item !== name; });
+    if (checked) next.push(name);
+    state.categories = normalizeCategoryList(next);
+    saveSettings();
+    updateControlsUI();
+    clearSelection();
+    loadGraph({ force: false });
   }
 
   // ---------- theme ----------
@@ -470,6 +597,9 @@
       pmiThreshold: 0.5,
       minScore: profile.minScore,
       maxDegree: profile.maxDegree,
+      // Always sent, even as an empty string: the server reads an absent
+      // "categories" as its defaults, which is not the same as "none ticked".
+      categories: state.categories.join(','),
     };
   }
 
@@ -533,9 +663,11 @@
       clusters: Array.isArray(data.clusters) ? data.clusters : [],
       stats: data.stats || null,
       categories: data.categories && typeof data.categories === 'object' ? data.categories : {},
+      categoryOptions: Array.isArray(data.categoryOptions) ? data.categoryOptions : [],
     };
     state.graphData = safe;
     state.stats = safe.stats;
+    renderCategoryOptions();
     updateControlsUI();
 
     var hasNodes = nodes.length > 0;
@@ -631,6 +763,13 @@
     if (failedFirst) els.errorText.textContent = state.error;
     var showEmpty = !fetchingFirst && !failedFirst && hasGraph && state.graphData.nodes.length === 0;
     els.emptyLayer.hidden = !showEmpty;
+    if (showEmpty && els.emptyTitle) {
+      var noCategories = state.categories.length === 0;
+      els.emptyTitle.textContent = noCategories
+        ? 'No tag categories selected'
+        : 'No tag relationships found at this detail level';
+      if (els.emptyBroaden) els.emptyBroaden.hidden = noCategories;
+    }
   }
 
   function updateToolbar() {
@@ -679,7 +818,8 @@
       state.connectionStrength !== 'balanced' ||
       state.minWeight !== GRAPH_MIN_WEIGHT ||
       !state.showLabels ||
-      !state.showInterLinks;
+      !state.showInterLinks ||
+      !isDefaultCategories();
   }
 
   function updateResetState() {
@@ -695,18 +835,26 @@
     els.strengthHint.textContent = CONNECTION_PROFILES[state.connectionStrength].description;
     els.toggleLabels.checked = state.showLabels;
     els.toggleBridges.checked = state.showInterLinks;
+    if (els.categoryHint) {
+      els.categoryHint.textContent = state.categories.length
+        ? 'Only tags in the ticked categories appear on the atlas.'
+        : 'No categories ticked, so the atlas stays empty.';
+    }
+    syncCategoryChecks();
     updateResetState();
     updateMinWeightUI();
   }
 
   function resetFilters() {
-    var graphDirty = state.detailLevel !== 1 || state.connectionStrength !== 'balanced';
+    var graphDirty = state.detailLevel !== 1 || state.connectionStrength !== 'balanced' || !isDefaultCategories();
     state.detailLevel = 1;
     state.connectionStrength = 'balanced';
     state.minWeight = GRAPH_MIN_WEIGHT;
     state.showLabels = true;
     state.showInterLinks = true;
+    state.categories = DEFAULT_CATEGORIES.slice();
     saveSettings();
+    renderCategoryOptions();
     updateControlsUI();
     if (graph) {
       graph.setShowLabels(state.showLabels);
@@ -1512,6 +1660,7 @@
     els.errorText = byId('error-text');
     els.errorRetry = byId('error-retry');
     els.emptyLayer = byId('empty-layer');
+    els.emptyTitle = els.emptyLayer ? els.emptyLayer.querySelector('.center-title') : null;
     els.emptyBroaden = byId('empty-broaden');
     els.counts = byId('counts');
     els.filtersToggle = byId('filters-toggle');
@@ -1520,6 +1669,8 @@
     els.searchClear = byId('search-clear');
     els.searchResults = byId('search-results');
     els.controlsPanel = byId('controls-panel');
+    els.categoryOptions = byId('category-options');
+    els.categoryHint = byId('category-hint');
     els.detailOptions = byId('detail-options');
     els.strengthOptions = byId('strength-options');
     els.detailHint = byId('detail-hint');
@@ -1546,6 +1697,7 @@
     loadSettings();
     state.appliedMinWeight = state.minWeight;
     populateControls();
+    renderCategoryOptions();
     updateControlsUI();
     updateCountsText();
     updateToolbar();

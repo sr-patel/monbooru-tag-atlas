@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"net/url"
+	"strings"
 	"testing"
 )
 
@@ -231,5 +233,170 @@ func TestGraphCacheKeyDistinguishesPresets(t *testing.T) {
 	other.MaxDegree = 4
 	if graphCacheKey(base) == graphCacheKey(other) {
 		t.Fatal("different presets must not share a cache key")
+	}
+	categories := []string{"artist"}
+	withArtist := ResolveOptions(TagNetworkOptionsPatch{Categories: &categories})
+	if graphCacheKey(withArtist) == graphCacheKey(base) {
+		t.Fatal("different category filters must not share a cache key")
+	}
+}
+
+func categorySnapshot() *TagNetworkSnapshot {
+	return &TagNetworkSnapshot{
+		TotalPhotos: 100,
+		TagCounts: map[string]int{
+			"beach": 30, "ocean": 28, "kaze": 22, "mio": 21, "sensitive": 18, "miku": 17,
+		},
+		RawEdges: []TagCoOccurrence{
+			{Source: "beach", Target: "ocean", Weight: 20},
+			{Source: "kaze", Target: "mio", Weight: 16},
+			{Source: "beach", Target: "miku", Weight: 12},
+		},
+		Categories: map[string]string{
+			"beach": "general", "ocean": "general",
+			"kaze": "artist", "mio": "artist",
+			"sensitive": "rating", "miku": "character",
+		},
+		CategoryOptions: []TagCategory{
+			{Name: "artist", Color: "#cc0000", Tags: 2},
+			{Name: "character", Color: "#00aa00", Tags: 1},
+			{Name: "general", Color: "#3d90e3", Tags: 2},
+			{Name: "rating", Color: "#996666", Tags: 1},
+		},
+	}
+}
+
+func categoryTestPatch() TagNetworkOptionsPatch {
+	return TagNetworkOptionsPatch{
+		MinTagCount:  intPtr(3),
+		MaxNodes:     intPtr(20),
+		MinScore:     floatPtr(0.04),
+		PMIThreshold: floatPtr(-10),
+	}
+}
+
+func graphNodeIDs(graph TagNetworkGraph) map[string]bool {
+	ids := make(map[string]bool, len(graph.Nodes))
+	for _, node := range graph.Nodes {
+		ids[node.ID] = true
+	}
+	return ids
+}
+
+func TestDefaultCategoriesShowGeneralCopyrightAndCharacter(t *testing.T) {
+	defaults := ResolveOptions(TagNetworkOptionsPatch{})
+	if strings.Join(defaults.Categories, ",") != "character,copyright,general" {
+		t.Fatalf("default categories = %v, want character,copyright,general", defaults.Categories)
+	}
+
+	graph := BuildTagNetworkGraph(categorySnapshot(), ResolveOptions(categoryTestPatch()))
+	ids := graphNodeIDs(graph)
+	if len(ids) != 3 || !ids["beach"] || !ids["ocean"] || !ids["miku"] {
+		t.Fatalf("default category filter nodes = %v, want beach, ocean, miku", ids)
+	}
+	if graph.Stats.MappableTags != 3 || graph.Stats.LibraryTags != 6 {
+		t.Fatalf("default category stats = %+v, want 3 mappable of 6 library tags", graph.Stats)
+	}
+	if graph.Stats.Links != 2 {
+		t.Fatalf("default category links = %d, want 2 (beach-ocean, beach-miku)", graph.Stats.Links)
+	}
+	if len(graph.CategoryOptions) != 4 || graph.CategoryOptions[0].Name != "artist" || graph.CategoryOptions[0].Tags != 2 {
+		t.Fatalf("category options were not carried into the graph: %+v", graph.CategoryOptions)
+	}
+}
+
+func TestCategoryFilterCanSelectOthersAndHideAll(t *testing.T) {
+	patch := categoryTestPatch()
+
+	artistOnly := []string{"artist"}
+	patch.Categories = &artistOnly
+	graph := BuildTagNetworkGraph(categorySnapshot(), ResolveOptions(patch))
+	ids := graphNodeIDs(graph)
+	if len(ids) != 2 || !ids["kaze"] || !ids["mio"] {
+		t.Fatalf("artist filter nodes = %v, want kaze and mio", ids)
+	}
+	if graph.Stats.MappableTags != 2 || graph.Stats.Links != 1 {
+		t.Fatalf("artist filter stats = %+v, want 2 mappable tags and 1 link", graph.Stats)
+	}
+
+	none := []string{}
+	patch.Categories = &none
+	graph = BuildTagNetworkGraph(categorySnapshot(), ResolveOptions(patch))
+	if len(graph.Nodes) != 0 || graph.Nodes == nil {
+		t.Fatalf("empty category filter nodes = %v, want empty non-nil slice", graph.Nodes)
+	}
+	if graph.Stats.MappableTags != 0 {
+		t.Fatalf("empty category filter mappable tags = %d, want 0", graph.Stats.MappableTags)
+	}
+	if len(graph.CategoryOptions) != 4 {
+		t.Fatalf("empty graph lost its category options: %+v", graph.CategoryOptions)
+	}
+	data, err := json.Marshal(graph)
+	if err != nil {
+		t.Fatalf("marshal empty graph: %v", err)
+	}
+	if !strings.Contains(string(data), `"categoryOptions":[`) {
+		t.Fatalf("empty graph JSON should carry categoryOptions as an array: %s", data)
+	}
+}
+
+func TestUnknownCategoryCountsAsGeneral(t *testing.T) {
+	snapshot := &TagNetworkSnapshot{
+		TotalPhotos: 100,
+		TagCounts:   map[string]int{"a": 20, "b": 19},
+		RawEdges:    []TagCoOccurrence{{Source: "a", Target: "b", Weight: 10}},
+		Categories:  map[string]string{},
+	}
+	graph := BuildTagNetworkGraph(snapshot, ResolveOptions(categoryTestPatch()))
+	ids := graphNodeIDs(graph)
+	if len(ids) != 2 || !ids["a"] || !ids["b"] {
+		t.Fatalf("tags without category metadata should show under general: %v", ids)
+	}
+}
+
+func TestResolveOptionsNormalisesCategories(t *testing.T) {
+	list := []string{" General ", "artist", "ARTIST", ""}
+	options := ResolveOptions(TagNetworkOptionsPatch{Categories: &list})
+	if strings.Join(options.Categories, ",") != "artist,general" {
+		t.Fatalf("normalised categories = %v, want artist,general", options.Categories)
+	}
+	empty := []string{}
+	options = ResolveOptions(TagNetworkOptionsPatch{Categories: &empty})
+	if options.Categories == nil || len(options.Categories) != 0 {
+		t.Fatalf("explicit empty categories must stay empty, got %#v", options.Categories)
+	}
+}
+
+func TestParseGraphOptionsCategories(t *testing.T) {
+	defaults, err := parseGraphOptions(url.Values{})
+	if err != nil {
+		t.Fatalf("default options: %v", err)
+	}
+	if strings.Join(defaults.Categories, ",") != "character,copyright,general" {
+		t.Fatalf("absent categories = %v, want the default three", defaults.Categories)
+	}
+
+	explicit, err := parseGraphOptions(url.Values{"categories": {" Artist , general "}})
+	if err != nil {
+		t.Fatalf("explicit categories: %v", err)
+	}
+	if strings.Join(explicit.Categories, ",") != "artist,general" {
+		t.Fatalf("explicit categories = %v, want artist,general", explicit.Categories)
+	}
+
+	repeated, err := parseGraphOptions(url.Values{"categories": {"artist", "rating,general"}})
+	if err != nil {
+		t.Fatalf("repeated categories: %v", err)
+	}
+	if strings.Join(repeated.Categories, ",") != "artist,general,rating" {
+		t.Fatalf("repeated categories = %v, want artist,general,rating", repeated.Categories)
+	}
+
+	none, err := parseGraphOptions(url.Values{"categories": {""}})
+	if err != nil {
+		t.Fatalf("empty categories: %v", err)
+	}
+	if none.Categories == nil || len(none.Categories) != 0 {
+		t.Fatalf("categories= should select nothing, got %#v", none.Categories)
 	}
 }

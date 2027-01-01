@@ -171,6 +171,15 @@ func parseGraphOptions(values url.Values) (TagNetworkOptions, error) {
 	if patch.MaxDegree, err = intParam(values, "maxDegree"); err != nil {
 		return TagNetworkOptions{}, err
 	}
+	// Absent means the default categories; present (even empty) is an explicit
+	// category choice, so "categories=" with nothing after it hides every tag.
+	if values.Has("categories") {
+		names := make([]string, 0, len(values["categories"]))
+		for _, raw := range values["categories"] {
+			names = append(names, strings.Split(raw, ",")...)
+		}
+		patch.Categories = &names
+	}
 	return ResolveOptions(patch), nil
 }
 
