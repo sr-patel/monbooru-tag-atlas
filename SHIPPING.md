@@ -25,13 +25,13 @@ The [registry](https://github.com/monbooru/registry) lists community plugins as 
 
 ### 1. Push the repository
 
-Create a repository on GitHub (public), push this folder to its default branch (`main`), and note the full commit hash to build:
+The repository is <https://github.com/sr-patel/monbooru-tag-atlas> (public, default branch `main`). Push this folder to it and note the full commit hash to build:
 
 ```sh
 git init -b main
 git add .
 git commit -m "Tag Atlas 1.0.0"
-git remote add origin https://github.com/<you>/monbooru-tag-atlas.git
+git remote add origin https://github.com/sr-patel/monbooru-tag-atlas.git   # already added in this checkout
 git push -u origin main
 git rev-parse HEAD
 ```
@@ -44,8 +44,8 @@ Fork [monbooru/registry](https://github.com/monbooru/registry) and add `plugins/
 {
   "format": 2,
   "description": "An interactive atlas of how tags co-occur across your library",
-  "by": "<your GitHub login>",
-  "source": "https://github.com/<you>/monbooru-tag-atlas",
+  "by": "sr-patel",
+  "source": "https://github.com/sr-patel/monbooru-tag-atlas",
   "language": "go",
   "contract": 2,
   "monbooru": "v2.0.0",
@@ -59,7 +59,7 @@ Fork [monbooru/registry](https://github.com/monbooru/registry) and add `plugins/
   "adds": [
     "Tag Atlas"
   ],
-  "repo": "https://github.com/<you>/monbooru-tag-atlas",
+  "repo": "https://github.com/sr-patel/monbooru-tag-atlas",
   "path": ".",
   "commit": "<full hash of the commit on the default branch>"
 }
