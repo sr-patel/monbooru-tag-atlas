@@ -1,0 +1,13 @@
+contract = 2
+version = "1.0.0"
+description = "An interactive atlas of how tags co-occur across your library."
+command = "./tag-atlas"
+command_windows = "./tag-atlas.exe"
+
+grants = ["read"]
+
+[[slot]]
+id = "atlas"
+slot = "nav"
+label = "Tag Atlas"
+path = "/atlas/{gallery}/"

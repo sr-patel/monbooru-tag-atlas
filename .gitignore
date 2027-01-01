@@ -1,0 +1,5 @@
+tag-atlas
+tag-atlas.exe
+*.test
+*.out
+plugin-check.txt
